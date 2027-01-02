@@ -45,7 +45,8 @@ describe('US-4 我的请假', () => {
     const pendingId = await submit(s, '待审那一张的请假事由');
     const approvedId = await submit(s, '已批准那一张的请假事由');
     const rejectedId = await submit(s, '已驳回那一张的请假事由');
-    const otherId = await submit(t, '别人的请假事由不许出现');
+    // 同学 T 也提交一张，它的存在只用来验证"S 的列表里不掺他的单"
+    await submit(t, '别人的请假事由不许出现');
 
     expect(
       (await app.inject({ method: 'POST', url: `/leave-requests/${approvedId}/approve`, headers: { authorization: `Bearer ${c}` } })).statusCode,
@@ -67,8 +68,10 @@ describe('US-4 我的请假', () => {
 
     expect(rows.map((r) => r.id)).toEqual([pendingId, approvedId, rejectedId]);
     expect(rows.map((r) => r.status)).toEqual(['pending', 'approved', 'rejected']);
-    // 看不到任何他人的单：id 与事由都不许出现
-    expect(JSON.stringify(rows)).not.toContain(String(otherId));
+    // 看不到任何他人的单：三条都属于同一个学生，且他人那条的事由一个字都没出现
+    // （不写 not.toContain(String(otherId))：那是对整个 JSON 做子串断言，时间戳里出现 "4" 就假红）
+    expect(rows).toHaveLength(3);
+    expect(rows.every((r) => r.studentId === rows[0].studentId)).toBe(true);
     expect(JSON.stringify(rows)).not.toContain('别人的请假事由不许出现');
     // 字段完整性：列表要能当台账看，不是只有 id 与状态
     for (const r of rows) {

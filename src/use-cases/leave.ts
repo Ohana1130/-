@@ -178,7 +178,7 @@ export async function closeLeave(ds: DataSource, id: number, studentId: number):
 
   const result = await repo.update(
     // `endDate < 今天`：日期是 ISO 串，字典序即时间序，LessThan 能直接用
-    { id, studentId, status: 'approved' },
+    { id, studentId, status: 'approved', endDate: LessThan(shanghaiToday()) },
     { status: 'closed', closedAt: new Date().toISOString() },
   );
   if (!result.affected) return { ok: false, code: 'not_closable', status: row.status };
