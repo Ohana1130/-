@@ -1,6 +1,8 @@
 import type { DataSource } from 'typeorm';
 import { LeaveRequest } from '../entities/LeaveRequest';
+import { User } from '../entities/User';
 import { validateRange } from '../domain/leave-rules';
+import { isRejectReasonFilled } from '../domain/approval';
 
 export interface CreateLeaveInput {
   startDate: string;
@@ -50,20 +52,110 @@ export async function getLeave(ds: DataSource, id: number): Promise<LeaveRequest
   return ds.getRepository(LeaveRequest).findOne({ where: { id } });
 }
 
-export type ApproveOutcome = 'approved' | 'not_found' | 'conflict';
+/**
+ * 对外读模型：单表之外只加一个 `approverName`（join users 得来，不落库冗余列）。
+ * AC-3.1/3.3 要学生侧"读得到是谁批的"，只靠 approverId 无法断言，所以显示名是判据的一部分。
+ */
+export interface LeaveView {
+  id: number;
+  studentId: number;
+  startDate: string;
+  endDate: string;
+  days: number;
+  type: string;
+  reason: string;
+  status: string;
+  approverId: number | null;
+  approverName: string | null;
+  approvedAt: string | null;
+  rejectReason: string | null;
+}
+
+export async function leaveView(ds: DataSource, row: LeaveRequest): Promise<LeaveView> {
+  let approverName: string | null = null;
+  if (row.approverId) {
+    const approver = await ds.getRepository(User).findOne({ where: { id: row.approverId } });
+    approverName = approver?.name ?? null;
+  }
+  return {
+    id: row.id,
+    studentId: row.studentId,
+    startDate: row.startDate,
+    endDate: row.endDate,
+    days: row.days,
+    type: row.type,
+    reason: row.reason,
+    status: row.status,
+    approverId: row.approverId,
+    approverName,
+    approvedAt: row.approvedAt,
+    rejectReason: row.rejectReason,
+  };
+}
+
+/** 终态冲突时要告诉后来者"已被谁、何时处理"——409 只给错误码等于让人干瞪眼。 */
+export interface DecidedInfo {
+  status: string;
+  approvedByName: string | null;
+  approvedAt: string | null;
+}
+
+export type ApproveOutcome =
+  | { ok: true; status: 'approved' }
+  | { ok: false; code: 'not_found' }
+  | { ok: false; code: 'already_decided'; info: DecidedInfo };
 
 /**
- * 审批（本轮只做到"能批"）：条件更新 `where status='pending'`，
- * 已终态的单不会被改——为迭代 3 的并发"只认一次"（AC-3.3）打底。
+ * 审批：**条件更新** `where id=? and status='pending'`，用 affected 行数判胜负。
+ *
+ * 不用"读-再-写"：两个请求都读到 pending 再各自 save，两边都会写成功（真双写）。
+ * 也不用事务包住读-再-写：SQLite 下同样挡不住两个已读到旧值的请求。
+ * 只有把状态判定交给 UPDATE 的 WHERE 子句，数据库才替我们裁决"只认先到的一次"（AC-3.3/3.4）。
  */
 export async function approveLeave(ds: DataSource, id: number, approverId: number): Promise<ApproveOutcome> {
   const repo = ds.getRepository(LeaveRequest);
-  const exists = await repo.findOne({ where: { id } });
-  if (!exists) return 'not_found';
   const result = await repo.update(
     { id, status: 'pending' },
     { status: 'approved', approverId, approvedAt: new Date().toISOString() },
   );
-  if (!result.affected) return 'conflict';
-  return 'approved';
+  if (result.affected) return { ok: true, status: 'approved' };
+
+  const row = await repo.findOne({ where: { id } });
+  if (!row) return { ok: false, code: 'not_found' };
+  // 走到这里说明单存在但不是 pending：已批准 / 已驳回 / 已销假，全是终态
+  const view = await leaveView(ds, row);
+  return {
+    ok: false,
+    code: 'already_decided',
+    info: { status: view.status, approvedByName: view.approverName, approvedAt: view.approvedAt },
+  };
+}
+
+export type RejectOutcome =
+  | { ok: true; status: 'rejected' }
+  | { ok: false; code: 'reason_required' }
+  | { ok: false; code: 'not_found' }
+  | { ok: false; code: 'already_decided'; info: DecidedInfo };
+
+/**
+ * 驳回：先判理由（纯规则在 domain/approval.ts），再条件更新。
+ *
+ * 只写 `status` 与 `rejectReason`，**不写 approverId/approvedAt**——AC-3.4 要求
+ * 已驳回的单"审批人与时间仍为空"，那两列语义上只属于"批准"这一次动作。
+ */
+export async function rejectLeave(ds: DataSource, id: number, reason: string): Promise<RejectOutcome> {
+  if (!isRejectReasonFilled(reason)) return { ok: false, code: 'reason_required' };
+
+  const repo = ds.getRepository(LeaveRequest);
+  const result = await repo.update({ id, status: 'pending' }, { status: 'rejected', rejectReason: reason });
+  if (result.affected) return { ok: true, status: 'rejected' };
+
+  const row = await repo.findOne({ where: { id } });
+  if (!row) return { ok: false, code: 'not_found' };
+  const view = await leaveView(ds, row);
+  return {
+    ok: false,
+    code: 'already_decided',
+    info: { status: view.status, approvedByName: view.approverName, approvedAt: view.approvedAt },
+  };
 }

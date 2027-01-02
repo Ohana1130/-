@@ -3,9 +3,10 @@ import { createDataSource } from './infra/data-source';
 import { seedUsers, type SeedUser } from './infra/seed';
 import { readSession, type Session } from './infra/session';
 import { login } from './use-cases/login';
-import { approveLeave, createLeave, getLeave, listLeaves } from './use-cases/leave';
+import { approveLeave, createLeave, getLeave, leaveView, listLeaves, rejectLeave } from './use-cases/leave';
 import { leaveCreateSchema, loginSchema } from './domain/schemas';
 import { entriesFor } from './domain/entries';
+import { isRejectReasonFilled } from './domain/approval';
 import { User } from './entities/User';
 
 export interface AppOptions {
@@ -81,18 +82,8 @@ export async function createApp(database = ':memory:', options: AppOptions = {})
     if (!session) return reply;
     if (session.role !== 'student') return reply.code(403).send({ error: 'forbidden' });
     const rows = await listLeaves(ds, session.uid);
-    return reply.code(200).send(
-      rows.map((row) => ({
-        id: row.id,
-        status: row.status,
-        days: row.days,
-        startDate: row.startDate,
-        endDate: row.endDate,
-        approverId: row.approverId,
-        approvedAt: row.approvedAt,
-        rejectReason: row.rejectReason,
-      })),
-    );
+    const views = await Promise.all(rows.map((row) => leaveView(ds, row)));
+    return reply.code(200).send(views);
   });
 
   app.get('/leave-requests/:id', async (req, reply) => {
@@ -105,13 +96,7 @@ export async function createApp(database = ':memory:', options: AppOptions = {})
     if (session.role !== 'counselor' && row.studentId !== session.uid) {
       return reply.code(403).send({ error: 'forbidden' });
     }
-    return reply.code(200).send({
-      id: row.id,
-      status: row.status,
-      approverId: row.approverId,
-      approvedAt: row.approvedAt,
-      rejectReason: row.rejectReason,
-    });
+    return reply.code(200).send(await leaveView(ds, row));
   });
 
   app.post('/leave-requests/:id/approve', async (req, reply) => {
@@ -122,9 +107,34 @@ export async function createApp(database = ':memory:', options: AppOptions = {})
     const id = Number((req.params as { id: string }).id);
     if (!Number.isInteger(id) || id <= 0) return invalid(reply, ['id']);
     const outcome = await approveLeave(ds, id, session.uid);
-    if (outcome === 'not_found') return reply.code(404).send({ error: 'not_found' });
-    if (outcome === 'conflict') return reply.code(409).send({ error: 'already_decided' });
-    return reply.code(200).send({ status: 'approved' });
+    if (!outcome.ok) {
+      if (outcome.code === 'not_found') return reply.code(404).send({ error: 'not_found' });
+      // 409 必须带出"已被谁、何时"：后到者要知道自己输给了谁（AC-3.3 的知情判据）
+      return reply
+        .code(409)
+        .send({ error: 'already_decided', approvedByName: outcome.info.approvedByName, approvedAt: outcome.info.approvedAt, status: outcome.info.status });
+    }
+    return reply.code(200).send({ status: outcome.status });
+  });
+
+  app.post('/leave-requests/:id/reject', async (req, reply) => {
+    const session = await current(req, reply);
+    if (!session) return reply;
+    if (session.role !== 'counselor') return reply.code(403).send({ error: 'forbidden' });
+    const id = Number((req.params as { id: string }).id);
+    if (!Number.isInteger(id) || id <= 0) return invalid(reply, ['id']);
+    const body = (req.body ?? {}) as { reason?: unknown };
+    if (!isRejectReasonFilled(body.reason)) return reply.code(400).send({ error: 'reason_required' });
+    const outcome = await rejectLeave(ds, id, String(body.reason));
+    if (!outcome.ok) {
+      if (outcome.code === 'not_found') return reply.code(404).send({ error: 'not_found' });
+      // 入口已挡过一次空理由；用例层再挡一次（双保险，且纯规则只有一处实现）
+      if (outcome.code === 'reason_required') return reply.code(400).send({ error: 'reason_required' });
+      return reply
+        .code(409)
+        .send({ error: 'already_decided', approvedByName: outcome.info.approvedByName, approvedAt: outcome.info.approvedAt, status: outcome.info.status });
+    }
+    return reply.code(200).send({ status: outcome.status });
   });
 
   app.addHook('onClose', async () => {
