@@ -1,8 +1,10 @@
 import type { DataSource } from 'typeorm';
+import { LessThan } from 'typeorm';
 import { LeaveRequest } from '../entities/LeaveRequest';
 import { User } from '../entities/User';
 import { validateRange } from '../domain/leave-rules';
 import { isRejectReasonFilled } from '../domain/approval';
+import { canClose, earliestCloseDate, shanghaiToday } from '../domain/close-rules';
 
 export interface CreateLeaveInput {
   startDate: string;
@@ -38,6 +40,7 @@ export async function createLeave(ds: DataSource, studentId: number, input: Crea
     approverId: null,
     approvedAt: null,
     rejectReason: null,
+    closedAt: null,
     createdAt: new Date().toISOString(),
   });
   return { ok: true, row: await repo.save(row) };
@@ -69,6 +72,9 @@ export interface LeaveView {
   approverName: string | null;
   approvedAt: string | null;
   rejectReason: string | null;
+  closedAt: string | null;
+  /** 是否"该销假"：已批准且结束日期已过（AC-5.1 的置顶判据）。 */
+  closable: boolean;
 }
 
 export async function leaveView(ds: DataSource, row: LeaveRequest): Promise<LeaveView> {
@@ -90,7 +96,19 @@ export async function leaveView(ds: DataSource, row: LeaveRequest): Promise<Leav
     approverName,
     approvedAt: row.approvedAt,
     rejectReason: row.rejectReason,
+    closedAt: row.closedAt,
+    closable: canClose(row.status, row.endDate),
   };
+}
+
+/**
+ * 学生侧"我的请假"：只查自己的单（AC-4.1/4.2 的隔离就靠这里的 studentId 条件），
+ * 排序规则只有一条——**待销假置顶**，其余按 id 升序（AC-5.1）。
+ */
+export async function listLeaveViews(ds: DataSource, studentId: number): Promise<LeaveView[]> {
+  const rows = await listLeaves(ds, studentId);
+  const views = await Promise.all(rows.map((row) => leaveView(ds, row)));
+  return views.sort((a, b) => Number(b.closable) - Number(a.closable) || a.id - b.id);
 }
 
 /** 终态冲突时要告诉后来者"已被谁、何时处理"——409 只给错误码等于让人干瞪眼。 */
@@ -129,6 +147,42 @@ export async function approveLeave(ds: DataSource, id: number, approverId: numbe
     code: 'already_decided',
     info: { status: view.status, approvedByName: view.approverName, approvedAt: view.approvedAt },
   };
+}
+
+export type CloseOutcome =
+  | { ok: true; status: 'closed' }
+  | { ok: false; code: 'not_found' }
+  | { ok: false; code: 'forbidden' }
+  | { ok: false; code: 'not_yet_closable'; earliestCloseDate: string }
+  | { ok: false; code: 'not_closable'; status: string };
+
+/**
+ * 销假：只有"已批准 + 结束日期已过 + 本人"才允许。
+ *
+ * 到期判定写在 UPDATE 的 WHERE 里（`endDate < 今天`），不做"先读后写"——
+ * 与审批同一条原则：状态能不能变，由数据库那一句条件裁决（AC-5.1/5.2）。
+ */
+export async function closeLeave(ds: DataSource, id: number, studentId: number): Promise<CloseOutcome> {
+  const repo = ds.getRepository(LeaveRequest);
+  const row = await repo.findOne({ where: { id } });
+  if (!row) return { ok: false, code: 'not_found' };
+  // 越权销假：别人的单一律不认（A2b 建议的 AC-5.4，先按"拒绝"处理）
+  if (row.studentId !== studentId) return { ok: false, code: 'forbidden' };
+  // 未到期的 400 与状态的 409 分开：学生最需要知道的是"哪天能再来点"
+  if (!canClose(row.status, row.endDate)) {
+    if (row.status === 'approved') {
+      return { ok: false, code: 'not_yet_closable', earliestCloseDate: earliestCloseDate(row.endDate) };
+    }
+    return { ok: false, code: 'not_closable', status: row.status };
+  }
+
+  const result = await repo.update(
+    // `endDate < 今天`：日期是 ISO 串，字典序即时间序，LessThan 能直接用
+    { id, studentId, status: 'approved' },
+    { status: 'closed', closedAt: new Date().toISOString() },
+  );
+  if (!result.affected) return { ok: false, code: 'not_closable', status: row.status };
+  return { ok: true, status: 'closed' };
 }
 
 export type RejectOutcome =

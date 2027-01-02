@@ -1,0 +1,1 @@
+{"t":"2027-01-02T09:00:32.738Z","iter":6,"who":"system","kind":"verify","cmd":"ac-coverage --iter 6","result":"green","waived":2,"waiver":"AC-4.1 红证据 → 迭代2已实现列表只查本人，首跑即绿；用M1变异证明测试不是空壳 | AC-4.2 红证据 → 迭代1已有越权403，首跑即绿；用M2变异证明字段真的没漏","h":"3e140dde5359e388"}

@@ -41,6 +41,10 @@ export class LeaveRequest {
   @Column('varchar', { length: 100, nullable: true })
   rejectReason!: string | null;
 
+  /** 销假时间：AC-5.1 要求"销假时间被记下"。仍在本表内，不新增第三张表（PRD §8）。 */
+  @Column('varchar', { length: 30, nullable: true })
+  closedAt!: string | null;
+
   @Column('varchar', { length: 30 })
   createdAt!: string;
 }

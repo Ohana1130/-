@@ -3,7 +3,7 @@ import { createDataSource } from './infra/data-source';
 import { seedUsers, type SeedUser } from './infra/seed';
 import { readSession, type Session } from './infra/session';
 import { login } from './use-cases/login';
-import { approveLeave, createLeave, getLeave, leaveView, listLeaves, rejectLeave } from './use-cases/leave';
+import { approveLeave, closeLeave, createLeave, getLeave, leaveView, listLeaveViews, rejectLeave } from './use-cases/leave';
 import { leaveCreateSchema, loginSchema } from './domain/schemas';
 import { entriesFor } from './domain/entries';
 import { isRejectReasonFilled } from './domain/approval';
@@ -81,8 +81,7 @@ export async function createApp(database = ':memory:', options: AppOptions = {})
     const session = await current(req, reply);
     if (!session) return reply;
     if (session.role !== 'student') return reply.code(403).send({ error: 'forbidden' });
-    const rows = await listLeaves(ds, session.uid);
-    const views = await Promise.all(rows.map((row) => leaveView(ds, row)));
+    const views = await listLeaveViews(ds, session.uid);
     return reply.code(200).send(views);
   });
 
@@ -133,6 +132,25 @@ export async function createApp(database = ':memory:', options: AppOptions = {})
       return reply
         .code(409)
         .send({ error: 'already_decided', approvedByName: outcome.info.approvedByName, approvedAt: outcome.info.approvedAt, status: outcome.info.status });
+    }
+    return reply.code(200).send({ status: outcome.status });
+  });
+
+  app.post('/leave-requests/:id/close', async (req, reply) => {
+    const session = await current(req, reply);
+    if (!session) return reply;
+    // 销假只能是学生本人对自己单子的动作（辅导员的通道是审批，不是销假）
+    if (session.role !== 'student') return reply.code(403).send({ error: 'forbidden' });
+    const id = Number((req.params as { id: string }).id);
+    if (!Number.isInteger(id) || id <= 0) return invalid(reply, ['id']);
+    const outcome = await closeLeave(ds, id, session.uid);
+    if (!outcome.ok) {
+      if (outcome.code === 'not_found') return reply.code(404).send({ error: 'not_found' });
+      if (outcome.code === 'forbidden') return reply.code(403).send({ error: 'forbidden' });
+      if (outcome.code === 'not_yet_closable') {
+        return reply.code(400).send({ error: 'not_yet_closable', earliestCloseDate: outcome.earliestCloseDate });
+      }
+      return reply.code(409).send({ error: 'not_closable', status: outcome.status });
     }
     return reply.code(200).send({ status: outcome.status });
   });
