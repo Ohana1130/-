@@ -3,7 +3,7 @@ import { createDataSource } from './infra/data-source';
 import { seedUsers, type SeedUser } from './infra/seed';
 import { readSession, type Session } from './infra/session';
 import { login } from './use-cases/login';
-import { approveLeave, createLeave, getLeave } from './use-cases/leave';
+import { approveLeave, createLeave, getLeave, listLeaves } from './use-cases/leave';
 import { leaveCreateSchema, loginSchema } from './domain/schemas';
 import { entriesFor } from './domain/entries';
 import { User } from './entities/User';
@@ -66,8 +66,33 @@ export async function createApp(database = ':memory:', options: AppOptions = {})
     if (session.role !== 'student') return reply.code(403).send({ error: 'forbidden' });
     const parsed = leaveCreateSchema.safeParse(req.body);
     if (!parsed.success) return invalid(reply, parsed.error.issues.map((i) => i.path.join('.')));
-    const row = await createLeave(ds, session.uid, parsed.data);
-    return reply.code(201).send({ id: row.id, status: row.status });
+    const result = await createLeave(ds, session.uid, parsed.data);
+    if (!result.ok) {
+      if (result.code === 'over_limit') {
+        return reply.code(400).send({ error: 'over_limit', limit: result.limit });
+      }
+      return reply.code(400).send({ error: 'invalid_range' });
+    }
+    return reply.code(201).send({ id: result.row.id, status: result.row.status, days: result.row.days });
+  });
+
+  app.get('/leave-requests', async (req, reply) => {
+    const session = await current(req, reply);
+    if (!session) return reply;
+    if (session.role !== 'student') return reply.code(403).send({ error: 'forbidden' });
+    const rows = await listLeaves(ds, session.uid);
+    return reply.code(200).send(
+      rows.map((row) => ({
+        id: row.id,
+        status: row.status,
+        days: row.days,
+        startDate: row.startDate,
+        endDate: row.endDate,
+        approverId: row.approverId,
+        approvedAt: row.approvedAt,
+        rejectReason: row.rejectReason,
+      })),
+    );
   });
 
   app.get('/leave-requests/:id', async (req, reply) => {

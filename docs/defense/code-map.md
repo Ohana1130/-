@@ -26,9 +26,10 @@ src/
   entities/User.ts              账号（学号唯一 + 口令哈希 + 角色）
   entities/LeaveRequest.ts      请假单（状态 + 审批留痕字段）
   domain/entries.ts             角色 → 可用入口（纯规则）
+  domain/leave-rules.ts         天数（含首尾）与 7 天上限校验（纯规则，LIMITS 单点配置）
   domain/schemas.ts             Zod 输入 schema（登录 / 提交请假）
   use-cases/login.ts            认账号 → 验口令 → 发会话
-  use-cases/leave.ts            提交 / 读单 / 审批（条件更新）
+  use-cases/leave.ts            提交（先判后写）/ 本人列表 / 读单 / 审批（条件更新）
   infra/data-source.ts          createDataSource()：唯一组装处
   infra/password.ts             scrypt 哈希与校验
   infra/session.ts              HMAC 自包含 token（不新增会话表）
@@ -36,6 +37,8 @@ src/
 tests/
   login.test.ts                 AC-1.1、AC-1.2
   approve-forbidden.test.ts     AC-1.3
+  submit-leave.test.ts          AC-2.1 ~ AC-2.4
+  unit/leave-rules.test.ts      天数与上限的单元测试（先红后绿）
 ```
 
 ## 2. DataSource 与表结构
@@ -53,7 +56,7 @@ tests/
 |---|---|---|---|---|
 | iter-02 | `User` | `users` | `stuNo`（唯一）、`passwordHash`、`role` | AC-1.1、AC-1.2 |
 | iter-02 | `LeaveRequest` | `leave_requests` | `studentId`、`startDate`/`endDate`、`status`、`approverId`、`approvedAt`、`rejectReason` | AC-1.3（Given 需要一张待审单；留痕字段供读回断言） |
-| iter-03 | | | | |
+| iter-03 | 无新增实体（沿用 `LeaveRequest`，`days` 开始存真值） | — | `days` 含首尾计算；上限 `LIMITS.maxDaysPerLeave = 7` | AC-2.1、AC-2.2、AC-2.3、AC-2.4 |
 | iter-05 | | | | |
 | iter-06 | | | | |
 

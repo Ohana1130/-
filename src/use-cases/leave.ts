@@ -1,5 +1,6 @@
 import type { DataSource } from 'typeorm';
 import { LeaveRequest } from '../entities/LeaveRequest';
+import { validateRange } from '../domain/leave-rules';
 
 export interface CreateLeaveInput {
   startDate: string;
@@ -8,17 +9,27 @@ export interface CreateLeaveInput {
   reason: string;
 }
 
+export type SubmitResult =
+  | { ok: true; row: LeaveRequest }
+  | { ok: false; code: 'invalid_range' }
+  | { ok: false; code: 'over_limit'; limit: number };
+
 /**
- * 最小提交用例：只落一条「待审」单，作为 AC-1.3 的真实入口（Given 由真实入口造）。
- * 日期合法性、7 天上限、重叠、同日计 1 天等规则属于迭代 2 的 AC-2.x，本轮不实现。
+ * 提交用例：先校验区间（AC-2.2 倒置、AC-2.3 超上限），校验通过才落库。
+ * 顺序是判据的一部分：**先判后写**，校验失败时库里不能留下任何行。
  */
-export async function createLeave(ds: DataSource, studentId: number, input: CreateLeaveInput): Promise<LeaveRequest> {
+export async function createLeave(ds: DataSource, studentId: number, input: CreateLeaveInput): Promise<SubmitResult> {
+  const check = validateRange(input.startDate, input.endDate);
+  if (!check.ok) {
+    return check.code === 'over_limit' ? { ok: false, code: 'over_limit', limit: check.limit } : { ok: false, code: 'invalid_range' };
+  }
+
   const repo = ds.getRepository(LeaveRequest);
   const row = repo.create({
     studentId,
     startDate: input.startDate,
     endDate: input.endDate,
-    days: 0,
+    days: check.days,
     type: input.type,
     reason: input.reason,
     status: 'pending',
@@ -27,7 +38,12 @@ export async function createLeave(ds: DataSource, studentId: number, input: Crea
     rejectReason: null,
     createdAt: new Date().toISOString(),
   });
-  return repo.save(row);
+  return { ok: true, row: await repo.save(row) };
+}
+
+/** 学生名下全部单（本轮仅作为验收观察面；字段完整性与越权隔离在迭代 4 的 AC-4.1/4.2 才判）。 */
+export async function listLeaves(ds: DataSource, studentId: number): Promise<LeaveRequest[]> {
+  return ds.getRepository(LeaveRequest).find({ where: { studentId }, order: { id: 'ASC' } });
 }
 
 export async function getLeave(ds: DataSource, id: number): Promise<LeaveRequest | null> {
