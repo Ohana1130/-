@@ -32,3 +32,6 @@ Thumbs.db
 
 # ⚠️ 不要忽略 docs/trace/ —— 编码轨迹是结课交付物（B7），
 # 被忽略时用 git add -f docs/trace/iter-N.jsonl 补进来。
+
+# 门禁运行时标记（approve.mjs 写入当前轮次）
+.trace-iter
