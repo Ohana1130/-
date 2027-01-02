@@ -1,0 +1,24 @@
+{
+  "name": "sd-training-g23",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "第 23 组 · 面向院系的学生请假与销假审批工具（Fastify + SQLite + TypeORM）",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "lint": "tsc --noEmit --noUnusedLocals --noUnusedParameters",
+    "test": "vitest run",
+    "verify": "pnpm check && pnpm lint && pnpm test"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "fastify": "^5.12.10",
+    "typeorm": "^1.1.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
